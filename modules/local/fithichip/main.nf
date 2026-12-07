@@ -20,12 +20,15 @@ process FITHICHIP {
     val p2p_background
 
     output:
-    tuple val(meta), path("${prefix}/FitHiChIP_*/P2PBckgr_*/*/FitHiC_BiasCorr/*.interactions_FitHiC_Q*.bed")      , emit: interactions
-    tuple val(meta), path("${prefix}/FitHiChIP_*/P2PBckgr_*/*/FitHiC_BiasCorr/*_IGV.bedpe")                       , emit: bedpe   , optional: true
-    tuple val(meta), path("${prefix}/FitHiChIP_*/P2PBckgr_*/*/FitHiC_BiasCorr/*_WashU.bed.gz*")                   , emit: washu   , optional: true
-    tuple val(meta), path("${prefix}/FitHiChIP_*/P2PBckgr_*/*/FitHiC_BiasCorr/Merge_Nearby_Interactions")         , emit: merged  , optional: true
-    tuple val(meta), path("${prefix}/FitHiChIP_*/P2PBckgr_*/*/FitHiC_BiasCorr/Statistics_Dist.txt")               , emit: stats   , optional: true
-    tuple val(meta), path("${prefix}/FitHiChIP_*/P2PBckgr_*/*/FitHiC_BiasCorr/Plots")                             , emit: plots   , optional: true
+    // FitHiChIP creates the P2PBckgr_* subdirectory only for peak-to-all
+    // interactions (IntType 3). Other interaction types use the bias
+    // directory directly. Support both output directory structures.
+    tuple val(meta), path("${prefix}/FitHiChIP_*/{P2PBckgr_*/*,*}/FitHiC_BiasCorr/*.interactions_FitHiC_Q*.bed")   , emit: interactions
+    tuple val(meta), path("${prefix}/FitHiChIP_*/{P2PBckgr_*/*,*}/FitHiC_BiasCorr/*_IGV.bedpe")                    , emit: bedpe, optional: true
+    tuple val(meta), path("${prefix}/FitHiChIP_*/{P2PBckgr_*/*,*}/FitHiC_BiasCorr/*_WashU.bed.gz*")                , emit: washu, optional: true
+    tuple val(meta), path("${prefix}/FitHiChIP_*/{P2PBckgr_*/*,*}/FitHiC_BiasCorr/Merge_Nearby_Interactions")      , emit: merged, optional: true
+    tuple val(meta), path("${prefix}/FitHiChIP_*/{P2PBckgr_*/*,*}/FitHiC_BiasCorr/Statistics_Dist.txt")            , emit: stats, optional: true
+    tuple val(meta), path("${prefix}/FitHiChIP_*/{P2PBckgr_*/*,*}/FitHiC_BiasCorr/Plots")                          , emit: plots, optional: true
     tuple val(meta), path("${prefix}/Summary_results_FitHiChIP.html")                                              , emit: summary , optional: true
     tuple val(meta), path("${prefix}/Parameters.txt")                                                              , emit: params  , optional: true
     tuple val(meta), path("${prefix}.fithichip.config")                                                            , emit: config
@@ -42,6 +45,25 @@ process FITHICHIP {
     prefix = task.ext.prefix ?: "${meta.id}"
     def bin_size = meta.resolution
     def p2p = p2p_background ? 1 : 0
+    
+    // Determine the expected output directories based on interaction type
+    def bias_dir = bias_type == 2 ? 'ICE_Bias' : 'Coverage_Bias'
+    def suffix = "b${bin_size}_L${lower_dist}_U${upper_dist}"
+
+    def interaction_dirs = [
+        1: "FitHiChIP_Peak2Peak_${suffix}/${bias_dir}",
+        2: "FitHiChIP_Peak2NonPeak_${suffix}/${bias_dir}",
+        3: "FitHiChIP_Peak2ALL_${suffix}/P2PBckgr_${p2p}/${bias_dir}",
+        4: "FitHiChIP_ALL2ALL_${suffix}/${bias_dir}"
+    ]
+
+    def selected_types = int_type.toInteger() == 5 ?
+        [1, 2, 3, 4] : [int_type.toInteger()]
+
+    def expected_dirs = selected_types.collect {
+        "${prefix}/${interaction_dirs[it]}/FitHiC_BiasCorr"
+    }.join(' ')
+    
     // FitHiChIP reads a key=value configuration file (FitHiChIP_HiCPro.sh -C) with absolute paths.
     // Interval/Matrix: HiC-Pro style bins and raw contact counts at the loop resolution; PeakFile: the 1D anchors.
     // The script changes into its own code directory and R writes Rplots.pdf there, which fails in a read-only
@@ -89,10 +111,13 @@ process FITHICHIP {
         echo "ERROR: FitHiChIP reported an error, see ${prefix}.fithichip.log" >&2
         exit 1
     fi
-    if ! ls ${prefix}/FitHiChIP_*/P2PBckgr_*/*/FitHiC_BiasCorr/${prefix}.interactions_FitHiC.bed > /dev/null 2>&1; then
-        echo "ERROR: FitHiChIP did not write its table of tested interactions (one of its R steps stopped), see ${prefix}.fithichip.log" >&2
-        exit 1
-    fi
+    # Validate tested interactions for every requested interaction type
+    for result_dir in ${expected_dirs}; do
+        if [[ ! -s "\${result_dir}/${prefix}.interactions_FitHiC.bed" ]]; then
+            echo "ERROR: FitHiChIP did not write its table of tested interactions in \${result_dir}, see ${prefix}.fithichip.log" >&2
+            exit 1
+        fi
+    done
     n_halted=\$(grep -c 'Execution halted' ${prefix}.fithichip.log || true)
     if [ "\$n_halted" -gt 0 ]; then
         echo "WARNING: FitHiChIP wrote its interactions but \$n_halted of its R steps stopped (usually a plot), see ${prefix}.fithichip.log" >&2
